@@ -50,6 +50,20 @@ function propagateDirectoryState(node: TreeNode): SubtreeSummary {
     }
   }
 
+  // Preserve TypeConflict (file vs directory at same path) instead of overwriting with directory diff
+  if (node.diff_kind.type === 'TypeConflict') {
+    node.hasModifiable = hasModifiable;
+    node.modifiableCount = modifiableCount;
+    return {
+      hasA: true,
+      hasB: true,
+      hasDiff: true,
+      childCount: childCount + 1,
+      hasModifiable,
+      modifiableCount,
+    };
+  }
+
   // Update directory physical presence based on descendants
   if (hasA && !node.meta_a) {
     node.meta_a = { size: 0, modified_timestamp: 0, is_dir: true };

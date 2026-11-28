@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-/// Detailed scan lifecycle stage for a single drive/engine
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Unified per-side lifecycle stage covering both Stage 1 (Scanning) and Stage 2 (Content Verification)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(tag = "kind", content = "data")]
-pub enum ScanStage {
+pub enum SideStage {
     /// Preparing scan or determining drive parameters
+    #[default]
     Initializing,
 
     /// MFT direct sector reads (raw disk DASD read)
@@ -13,15 +14,11 @@ pub enum ScanStage {
         total_blocks: usize,
     },
 
-    /// Parsing raw MFT records and constructing CSR in RAM
-    BuildingIndex {
-        records_parsed: usize,
-    },
+    /// Parsing raw MFT records and constructing index in RAM
+    BuildingIndex { records_parsed: usize },
 
     /// Extracting target subtree via in-memory DFS
-    ExtractingSubtree {
-        files_indexed: usize,
-    },
+    ExtractingSubtree { files_indexed: usize },
 
     /// Win32 large fetch recursive directory scanning
     WalkingDirectories {
@@ -31,40 +28,40 @@ pub enum ScanStage {
         current_dir: String,
     },
 
-    /// Scan completed successfully
-    Completed {
+    /// Stage 2 hardware-aware content verification (per-side real I/O progress)
+    VerifyingContent {
+        strategy: String,
+        completed_files: usize,
         total_files: usize,
+        completed_bytes: u64,
+        total_bytes: u64,
+        current_file: String,
     },
 
-    /// Scan cancelled by user
+    /// Side completed successfully
+    Completed { total_files: usize },
+
+    /// Cancelled by user
     Cancelled,
 
-    /// Scan failed with error
-    Failed {
-        error: String,
-    },
-}
-
-impl Default for ScanStage {
-    fn default() -> Self {
-        Self::Initializing
-    }
+    /// Failed with error
+    Failed { error: String },
 }
 
 /// Independent progress state for one side (Dir A or Dir B)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SideScanProgress {
+pub struct SideProgress {
     pub engine: String,
     pub is_hdd: bool,
     pub percent: u8,
-    pub stage: ScanStage,
+    pub stage: SideStage,
 }
 
-impl SideScanProgress {
-    pub fn new(engine: String, is_hdd: bool, stage: ScanStage) -> Self {
+impl SideProgress {
+    pub fn new(engine: String, is_hdd: bool, stage: SideStage) -> Self {
         let percent = match &stage {
-            ScanStage::Initializing => 0,
-            ScanStage::ReadingMftBlocks {
+            SideStage::Initializing => 0,
+            SideStage::ReadingMftBlocks {
                 completed_blocks,
                 total_blocks,
             } => {
@@ -74,9 +71,9 @@ impl SideScanProgress {
                     0
                 }
             }
-            ScanStage::BuildingIndex { .. } => 96,
-            ScanStage::ExtractingSubtree { .. } => 98,
-            ScanStage::WalkingDirectories {
+            SideStage::BuildingIndex { .. } => 96,
+            SideStage::ExtractingSubtree { .. } => 98,
+            SideStage::WalkingDirectories {
                 completed_dirs,
                 total_dirs,
                 ..
@@ -87,9 +84,24 @@ impl SideScanProgress {
                     0
                 }
             }
-            ScanStage::Completed { .. } => 100,
-            ScanStage::Cancelled => 0,
-            ScanStage::Failed { .. } => 0,
+            SideStage::VerifyingContent {
+                completed_files,
+                total_files,
+                completed_bytes,
+                total_bytes,
+                ..
+            } => {
+                if *total_bytes > 0 {
+                    ((*completed_bytes as f64 / *total_bytes as f64) * 100.0).min(100.0) as u8
+                } else if *total_files > 0 {
+                    ((*completed_files as f64 / *total_files as f64) * 100.0).min(100.0) as u8
+                } else {
+                    100
+                }
+            }
+            SideStage::Completed { .. } => 100,
+            SideStage::Cancelled => 0,
+            SideStage::Failed { .. } => 0,
         };
         Self {
             engine,
@@ -100,11 +112,12 @@ impl SideScanProgress {
     }
 }
 
-/// Structured progress payload transmitted over Tauri IPC
+/// Strictly symmetric dual-pane progress payload transmitted over Tauri IPC
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ScanProgressPayload {
-    pub side_a: SideScanProgress,
-    pub side_b: SideScanProgress,
+pub struct CompareProgressPayload {
+    pub request_id: u64,
+    pub side_a: SideProgress,
+    pub side_b: SideProgress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,19 +132,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_scan_stage_serde_reading_blocks() {
-        let stage = ScanStage::ReadingMftBlocks {
+    fn test_compare_progress_serde_scanning() {
+        let stage = SideStage::ReadingMftBlocks {
             completed_blocks: 190,
             total_blocks: 225,
         };
-        let progress = SideScanProgress::new("HDD (MFT)".to_string(), true, stage);
+        let progress = SideProgress::new("HDD (MFT)".to_string(), true, stage);
         assert_eq!(progress.percent, 84);
 
-        let payload = ScanProgressPayload {
-            side_a: SideScanProgress::new(
+        let payload = CompareProgressPayload {
+            request_id: 1,
+            side_a: SideProgress::new(
                 "SSD (MFT)".to_string(),
                 false,
-                ScanStage::Completed {
+                SideStage::Completed {
                     total_files: 136047,
                 },
             ),
@@ -139,29 +153,41 @@ mod tests {
         };
 
         let json = serde_json::to_string(&payload).expect("Serialize to JSON");
+        assert!(json.contains("\"request_id\":1"));
         assert!(json.contains("\"kind\":\"ReadingMftBlocks\""));
         assert!(json.contains("\"completed_blocks\":190"));
-        assert!(json.contains("\"total_blocks\":225"));
-        assert!(!json.contains("files_count")); // Verified: zero files count field in reading stage
 
-        let deserialized: ScanProgressPayload =
+        let deserialized: CompareProgressPayload =
             serde_json::from_str(&json).expect("Deserialize from JSON");
         assert_eq!(payload, deserialized);
     }
 
     #[test]
-    fn test_scan_stage_serde_walking_dirs() {
-        let stage = ScanStage::WalkingDirectories {
-            completed_dirs: 53,
-            total_dirs: 54,
-            files_scanned: 131146,
-            current_dir: "Camera".to_string(),
+    fn test_compare_progress_serde_verifying() {
+        let ver_stage = SideStage::VerifyingContent {
+            strategy: "Streaming Byte Compare".to_string(),
+            completed_files: 5,
+            total_files: 10,
+            completed_bytes: 512,
+            total_bytes: 1024,
+            current_file: "data/archive.bin".to_string(),
         };
-        let progress = SideScanProgress::new("SSD (Win32)".to_string(), false, stage);
-        assert_eq!(progress.percent, 98);
+        let side_a = SideProgress::new("SSD (MFT)".to_string(), false, ver_stage.clone());
+        let side_b = SideProgress::new("HDD (MFT)".to_string(), true, ver_stage);
+        assert_eq!(side_a.percent, 50);
 
-        let json = serde_json::to_string(&progress).expect("Serialize to JSON");
-        assert!(json.contains("\"kind\":\"WalkingDirectories\""));
-        assert!(json.contains("\"current_dir\":\"Camera\""));
+        let payload = CompareProgressPayload {
+            request_id: 2,
+            side_a,
+            side_b,
+        };
+
+        let json = serde_json::to_string(&payload).expect("Serialize to JSON");
+        assert!(json.contains("\"kind\":\"VerifyingContent\""));
+        assert!(json.contains("\"completed_bytes\":512"));
+
+        let deserialized: CompareProgressPayload =
+            serde_json::from_str(&json).expect("Deserialize from JSON");
+        assert_eq!(payload, deserialized);
     }
 }

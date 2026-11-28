@@ -676,41 +676,49 @@ impl NtfsVolumeReader {
                 }
             });
 
-            // Consumer Thread: CPU Rayon parsing with O(1) bit test
-            while let Ok(res) = rx.recv() {
-                let chunk = res?;
-                if is_cancelled() {
-                    return Err(AppError::ScanCancelled);
-                }
-
-                for slice in &chunk.slices {
-                    if slice.slice_offset_in_buf + slice.slice_len > chunk.buf.len() {
-                        continue;
+            // Consumer Thread: CPU Rayon parsing with O(1) bit test.
+            // Ownership of `rx` is moved into an inner closure so that `rx` is GUARANTEED
+            // to be dropped on early cancellation/error BEFORE `std::thread::scope` joins
+            // the producer thread (preventing bounded-channel send deadlock).
+            let consume_res: AppResult<()> = (|| {
+                let rx = rx;
+                while let Ok(res) = rx.recv() {
+                    let chunk = res?;
+                    if is_cancelled() {
+                        return Err(AppError::ScanCancelled);
                     }
 
-                    let slice_bytes = &chunk.buf
-                        [slice.slice_offset_in_buf..slice.slice_offset_in_buf + slice.slice_len];
-                    let start_rec = slice.start_record;
+                    for slice in &chunk.slices {
+                        if slice.slice_offset_in_buf + slice.slice_len > chunk.buf.len() {
+                            continue;
+                        }
 
-                    let parsed_chunk: Vec<MftRecordFragment> = slice_bytes
-                        .par_chunks_exact(1024)
-                        .enumerate()
-                        .filter_map(|(idx, rec)| {
-                            let rec_id = start_rec + idx as u64;
-                            if !bitmap.is_record_active(rec_id) {
-                                return None;
-                            }
-                            MftRecordParser::parse_record_fragment(rec, rec_id)
-                        })
-                        .collect();
+                        let slice_bytes = &chunk.buf
+                            [slice.slice_offset_in_buf..slice.slice_offset_in_buf + slice.slice_len];
+                        let start_rec = slice.start_record;
 
-                    records_parsed.extend(parsed_chunk);
+                        let parsed_chunk: Vec<MftRecordFragment> = slice_bytes
+                            .par_chunks_exact(1024)
+                            .enumerate()
+                            .filter_map(|(idx, rec)| {
+                                let rec_id = start_rec + idx as u64;
+                                if !bitmap.is_record_active(rec_id) {
+                                    return None;
+                                }
+                                MftRecordParser::parse_record_fragment(rec, rec_id)
+                            })
+                            .collect();
+
+                        records_parsed.extend(parsed_chunk);
+                    }
+
+                    on_progress(chunk.batch_idx + 1, total_batches);
                 }
 
-                on_progress(chunk.batch_idx + 1, total_batches);
-            }
+                Ok(())
+            })();
 
-            Ok(())
+            consume_res
         })?;
 
         if records_parsed.is_empty() {
@@ -785,5 +793,40 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!(runs[0], (100_000, 32));
         assert_eq!(runs[1], (100_100, 16));
+    }
+
+    #[test]
+    fn test_bounded_channel_cancel_does_not_deadlock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cancelled = AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<usize>(2);
+
+        let res: AppResult<()> = std::thread::scope(|s| {
+            s.spawn(move || {
+                // Push more items than channel capacity so producer blocks on tx.send
+                for i in 0..100 {
+                    if tx.send(i).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            // Wait briefly so producer fills channel(2) and blocks on item 2
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cancelled.store(true, Ordering::Relaxed);
+
+            let consume_res: AppResult<()> = (|| {
+                let rx = rx;
+                while let Ok(_item) = rx.recv() {
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Err(AppError::ScanCancelled);
+                    }
+                }
+                Ok(())
+            })();
+            consume_res
+        });
+
+        assert!(matches!(res, Err(AppError::ScanCancelled)));
     }
 }

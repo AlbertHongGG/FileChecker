@@ -1,7 +1,7 @@
 use super::volume_index::MftVolumeIndex;
 use super::volume_reader::NtfsVolumeReader;
 use crate::core::scanner::ScanObserver;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +17,10 @@ impl MftIndexStore {
     }
 
     fn get_slot(&self, drive_letter: char) -> Arc<Mutex<Option<Arc<MftVolumeIndex>>>> {
-        let mut map = self.drive_slots.lock().unwrap();
+        let mut map = self
+            .drive_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.entry(drive_letter)
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone()
@@ -29,8 +32,17 @@ impl MftIndexStore {
         is_hdd: bool,
         observer: &ScanObserver,
     ) -> AppResult<Arc<MftVolumeIndex>> {
+        if observer.is_cancelled() {
+            return Err(AppError::ScanCancelled);
+        }
+
         let slot = self.get_slot(drive_letter);
-        let mut slot_guard = slot.lock().unwrap();
+        let mut slot_guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Check cancellation immediately after acquiring drive lock
+        if observer.is_cancelled() {
+            return Err(AppError::ScanCancelled);
+        }
 
         // 1. Open volume reader to check current USN state
         let mut reader = NtfsVolumeReader::open(drive_letter, is_hdd)?;
@@ -48,7 +60,7 @@ impl MftIndexStore {
             }
         }
 
-        // 3. Cache miss: Read fragments and build index (runs in parallel across different drives!)
+        // 3. Cache miss: Read fragments and build index (fully cancellable)
         observer.set_reading_mft(0, 1);
         let fragments = reader.read_all_fragments(
             |completed, total| {
@@ -58,7 +70,12 @@ impl MftIndexStore {
         )?;
 
         observer.set_building_index(fragments.len());
-        let new_index = Arc::new(MftVolumeIndex::new(drive_letter, current_usn, fragments));
+        let new_index = Arc::new(MftVolumeIndex::try_build(
+            drive_letter,
+            current_usn,
+            fragments,
+            || observer.is_cancelled(),
+        )?);
         *slot_guard = Some(new_index.clone());
 
         Ok(new_index)
@@ -66,22 +83,27 @@ impl MftIndexStore {
 
     pub fn invalidate_drive(&self, drive_letter: char) {
         let slot = {
-            let map = self.drive_slots.lock().unwrap();
+            let map = self
+                .drive_slots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             map.get(&drive_letter).cloned()
         };
         if let Some(s) = slot {
-            if let Ok(mut guard) = s.lock() {
-                *guard = None;
-            }
+            let mut guard = s.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = None;
         }
     }
 
     pub fn invalidate_all(&self) {
-        let map = self.drive_slots.lock().unwrap().clone();
+        let map = self
+            .drive_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         for (_, slot) in map {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = None;
-            }
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = None;
         }
     }
 }

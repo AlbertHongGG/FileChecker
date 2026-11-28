@@ -1,13 +1,15 @@
 import React from 'react';
-import { ArrowLeft, RefreshCw, X, Loader2 } from 'lucide-react';
+import { ArrowLeft, RefreshCw, X, Loader2, AlertTriangle } from 'lucide-react';
 import { Tooltip } from '../../../components/common/Tooltip';
 import { PresetActions } from './PresetActions';
+import { CompareMode } from '../../../types';
 
 interface CompareToolbarProps {
   onBack: () => void;
   dirA: string | null;
   dirB: string | null;
   isLoading: boolean;
+  isVerifying: boolean;
   isExecuting: boolean;
   entriesCount: number;
   stats: {
@@ -15,9 +17,15 @@ interface CompareToolbarProps {
     onlyACount: number;
     onlyBCount: number;
     modifiedCount: number;
+    conflictCount: number;
   };
+  verifiedFiles: number;
+  warningsCount: number;
+  onToggleWarnings: () => void;
   pruneIgnored: boolean;
   onTogglePrune: () => void;
+  compareMode: CompareMode;
+  onToggleCompareMode: () => void;
   onlyDiffs: boolean;
   onToggleOnlyDiffs: () => void;
   onApplyPresetNewer: () => void;
@@ -34,11 +42,17 @@ export const CompareToolbar: React.FC<CompareToolbarProps> = React.memo(({
   dirA,
   dirB,
   isLoading,
+  isVerifying,
   isExecuting,
   entriesCount,
   stats,
+  verifiedFiles,
+  warningsCount,
+  onToggleWarnings,
   pruneIgnored,
   onTogglePrune,
+  compareMode,
+  onToggleCompareMode,
   onlyDiffs,
   onToggleOnlyDiffs,
   onApplyPresetNewer,
@@ -84,7 +98,7 @@ export const CompareToolbar: React.FC<CompareToolbarProps> = React.memo(({
           </Tooltip>
         )}
 
-        {/* Minimalist Live Scanning Status Pill */}
+        {/* Minimalist Live Scanning / Verifying Status Pill */}
         {isLoading && (
           <div
             style={{
@@ -101,7 +115,11 @@ export const CompareToolbar: React.FC<CompareToolbarProps> = React.memo(({
             }}
           >
             <Loader2 size={12} className="animate-spin" />
-            <span>Scanning directories...</span>
+            <span>
+              {isVerifying
+                ? 'Verifying file contents...'
+                : 'Scanning directories...'}
+            </span>
           </div>
         )}
 
@@ -157,14 +175,69 @@ export const CompareToolbar: React.FC<CompareToolbarProps> = React.memo(({
             >
               ~{stats.modifiedCount} mod
             </span>
+            {compareMode === 'ContentStrict' && (
+              <Tooltip content="Number of same-size file pairs verified byte-by-byte / BLAKE3" position="bottom">
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    background: 'var(--status-info-light)',
+                    color: 'var(--status-info)',
+                  }}
+                >
+                  {verifiedFiles.toLocaleString()} verified
+                </span>
+              </Tooltip>
+            )}
+            {stats.conflictCount > 0 && (
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  background: 'var(--status-danger-light)',
+                  color: 'var(--status-danger)',
+                }}
+              >
+                !{stats.conflictCount} conflict
+              </span>
+            )}
+            {warningsCount > 0 && (
+              <Tooltip content="Inspect skipped paths and read warnings" position="bottom">
+                <button
+                  onClick={onToggleWarnings}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    borderRadius: '4px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: 'var(--status-warning-light)',
+                    color: 'var(--status-warning)',
+                  }}
+                >
+                  <AlertTriangle size={11} />
+                  <span>{warningsCount}</span>
+                </button>
+              </Tooltip>
+            )}
           </div>
         )}
       </div>
 
-      {/* Right: Prune Toggle, Filter & Batch Presets */}
+      {/* Right: Compare Mode, Prune Toggle, Filter & Batch Presets */}
       <PresetActions
         pruneIgnored={pruneIgnored}
         onTogglePrune={onTogglePrune}
+        compareMode={compareMode}
+        onToggleCompareMode={onToggleCompareMode}
         entriesCount={entriesCount}
         onlyDiffs={onlyDiffs}
         onToggleOnlyDiffs={onToggleOnlyDiffs}

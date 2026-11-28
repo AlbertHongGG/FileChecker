@@ -76,7 +76,7 @@ export function useSyncPlanner(entries: UnifiedEntry[], scanVersion: number) {
         const isAlreadyActive = isDirectoryActionActive(targetEntries, prev, actionType);
 
         for (const item of targetEntries) {
-          if (item.diffType === 'Identical') continue;
+          if (item.diffType === 'Identical' || item.diffType === 'TypeConflict') continue;
 
           if (isAlreadyActive) {
             next.delete(item.path);
@@ -151,8 +151,12 @@ export function useSyncPlanner(entries: UnifiedEntry[], scanVersion: number) {
     let onlyACount = 0;
     let onlyBCount = 0;
     let modifiedCount = 0;
+    let conflictCount = 0;
     for (const e of entries) {
-      if (!e.is_dir) {
+      if (e.diff_kind.type === 'TypeConflict') {
+        conflictCount++;
+        diffCount++;
+      } else if (!e.is_dir) {
         if (e.diff_kind.type === 'OnlyInA') {
           onlyACount++;
           diffCount++;
@@ -165,7 +169,7 @@ export function useSyncPlanner(entries: UnifiedEntry[], scanVersion: number) {
         }
       }
     }
-    return { diffCount, onlyACount, onlyBCount, modifiedCount };
+    return { diffCount, onlyACount, onlyBCount, modifiedCount, conflictCount };
   }, [entries]);
 
   const pendingActionsCount = useMemo(() => {

@@ -1,18 +1,53 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FindClose, FindFirstFileExW, FindNextFileW, GetFileInformationByHandle,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FINDEX_INFO_LEVELS,
-    FINDEX_SEARCH_OPS, OPEN_EXISTING, WIN32_FIND_DATAW,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FINDEX_INFO_LEVELS, FINDEX_SEARCH_OPS, OPEN_EXISTING, WIN32_FIND_DATAW,
 };
 
 // FindExInfoBasic = 1, FindExSearchNameMatch = 0, FIND_FIRST_EX_LARGE_FETCH = 2
 const FIND_EX_INFO_BASIC: FINDEX_INFO_LEVELS = 1;
 const FIND_EX_SEARCH_NAME_MATCH: FINDEX_SEARCH_OPS = 0;
 const FIND_FIRST_EX_LARGE_FETCH: u32 = 0x00000002;
+
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const ERROR_NO_MORE_FILES: i32 = 18;
+
+/// Converts a Windows path into an extended-length path (`\\?\...` or `\\?\UNC\...`)
+/// so Win32 APIs and `std::fs` seamlessly handle paths longer than 260 characters (MAX_PATH).
+pub fn to_extended_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\?\") || raw.starts_with(r"\\.\") {
+        return PathBuf::from(raw.as_ref());
+    }
+
+    let normalized = raw.replace('/', "\\");
+    if let Some(unc_rest) = normalized.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{}", unc_rest))
+    } else if normalized.len() >= 2 && normalized.as_bytes()[1] == b':' {
+        PathBuf::from(format!(r"\\?\{}", normalized))
+    } else {
+        // Relative path: fall back to canonical/current-dir resolution if possible
+        if let Ok(abs) = std::fs::canonicalize(path) {
+            abs
+        } else {
+            path.to_path_buf()
+        }
+    }
+}
+
+/// Encodes a path as a null-terminated UTF-16 extended-length path for Win32 wide APIs.
+pub fn to_extended_path_wide(path: &Path) -> Vec<u16> {
+    let ext = to_extended_path(path);
+    OsStr::new(ext.as_os_str())
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
 
 /// RAII wrapper for Win32 HANDLE to prevent resource leakage.
 #[derive(Debug)]
@@ -49,14 +84,15 @@ unsafe impl Sync for SafeHandle {}
 pub struct RawDirEntry {
     pub name: String,
     pub is_dir: bool,
+    pub is_reparse_point: bool,
     pub size: u64,
     pub modified_timestamp: u64,
 }
 
-/// Fast Win32 directory iterator using FindFirstFileExW (LargeFetch).
-/// Extracts file size and timestamp directly from WIN32_FIND_DATAW with ZERO extra syscalls.
+/// Fast Win32 directory iterator using FindFirstFileExW (LargeFetch) with extended-length path support.
+/// Distinguishes empty directories from genuine OS errors (e.g. Access Denied).
 pub fn read_dir_large_fetch(dir: &Path) -> std::io::Result<Vec<RawDirEntry>> {
-    let mut search_path = dir.to_path_buf();
+    let mut search_path = to_extended_path(dir);
     search_path.push("*");
 
     let wide_path: Vec<u16> = search_path
@@ -78,7 +114,14 @@ pub fn read_dir_large_fetch(dir: &Path) -> std::io::Result<Vec<RawDirEntry>> {
     };
 
     if find_handle == INVALID_HANDLE_VALUE || find_handle.is_null() {
-        return Ok(Vec::new());
+        let err = std::io::Error::last_os_error();
+        if matches!(
+            err.raw_os_error(),
+            Some(ERROR_FILE_NOT_FOUND) | Some(ERROR_NO_MORE_FILES)
+        ) {
+            return Ok(Vec::new());
+        }
+        return Err(err);
     }
 
     struct FindGuard(HANDLE);
@@ -108,6 +151,7 @@ pub fn read_dir_large_fetch(dir: &Path) -> std::io::Result<Vec<RawDirEntry>> {
         if !is_dot && !is_dotdot && name_len > 0 {
             let name = String::from_utf16_lossy(&find_data.cFileName[..name_len]);
             let is_dir = (find_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            let is_reparse_point = (find_data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
             let size = if is_dir {
                 0
             } else {
@@ -127,6 +171,7 @@ pub fn read_dir_large_fetch(dir: &Path) -> std::io::Result<Vec<RawDirEntry>> {
             entries.push(RawDirEntry {
                 name,
                 is_dir,
+                is_reparse_point,
                 size,
                 modified_timestamp,
             });
@@ -143,10 +188,7 @@ pub fn read_dir_large_fetch(dir: &Path) -> std::io::Result<Vec<RawDirEntry>> {
 
 /// Retrieve the 48-bit NTFS File Reference Number (Record Index) of a directory.
 pub fn get_directory_frn(path: &Path) -> Option<u64> {
-    let wide_path: Vec<u16> = OsStr::new(path.as_os_str())
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
+    let wide_path = to_extended_path_wide(path);
 
     let h = unsafe {
         CreateFileW(
@@ -173,5 +215,30 @@ pub fn get_directory_frn(path: &Path) -> Option<u64> {
         Some(record_num)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_to_extended_path_formats() {
+        assert_eq!(
+            to_extended_path(Path::new(r"C:\Users\Test\file.txt")),
+            PathBuf::from(r"\\?\C:\Users\Test\file.txt")
+        );
+        assert_eq!(
+            to_extended_path(Path::new("C:/Users/Test/file.txt")),
+            PathBuf::from(r"\\?\C:\Users\Test\file.txt")
+        );
+        assert_eq!(
+            to_extended_path(Path::new(r"\\server\share\dir")),
+            PathBuf::from(r"\\?\UNC\server\share\dir")
+        );
+        assert_eq!(
+            to_extended_path(Path::new(r"\\?\C:\Already\Extended")),
+            PathBuf::from(r"\\?\C:\Already\Extended")
+        );
     }
 }

@@ -5,10 +5,12 @@ import {
   HardDrive,
   Cpu,
   Zap,
+  Fingerprint,
 } from 'lucide-react';
-import { ScanProgressPayload, SideScanProgress, ScanStage } from '../../../types';
+import { CompareProgressPayload, SideProgress, SideStage } from '../../../types';
+import { formatFileSize } from '../utils/formatters';
 
-function formatStageDetails(stage: ScanStage): { label: string; stats: string } {
+function formatStageDetails(stage: SideStage): { label: string; stats: string } {
   switch (stage.kind) {
     case 'Initializing':
       return { label: 'Preparing...', stats: 'Initializing' };
@@ -37,6 +39,12 @@ function formatStageDetails(stage: ScanStage): { label: string; stats: string } 
         stats: `${stage.data.completed_dirs}/${stage.data.total_dirs} (${stage.data.files_scanned.toLocaleString()} files)`,
       };
 
+    case 'VerifyingContent':
+      return {
+        label: stage.data.current_file || 'Verifying contents...',
+        stats: `${stage.data.completed_files.toLocaleString()}/${stage.data.total_files.toLocaleString()} · ${formatFileSize(stage.data.completed_bytes)} / ${formatFileSize(stage.data.total_bytes)}`,
+      };
+
     case 'Completed':
       return {
         label: 'Ready',
@@ -55,7 +63,7 @@ interface PaneStatusCardProps {
   side: 'A' | 'B';
   dirPath: string | null;
   isLoading: boolean;
-  progress: SideScanProgress | null;
+  progress: SideProgress | null;
   onSelect: () => void;
 }
 
@@ -123,12 +131,16 @@ export const PaneStatusCard: React.FC<PaneStatusCardProps> = ({
     );
   }
 
-  // State 2: Scanning in progress
+  // State 2: Scanning or Verifying in progress (strictly preserves dual-pane layout)
   if (isLoading) {
     const percent = progress?.percent ?? 0;
-    const stageDetails = progress ? formatStageDetails(progress.stage) : { label: 'Scanning...', stats: '0%' };
+    const stageDetails = progress
+      ? formatStageDetails(progress.stage)
+      : { label: 'Scanning...', stats: '0%' };
     const engineText = progress?.engine || (progress?.is_hdd ? 'HDD (Win32)' : 'SSD (Win32)');
     const isMft = engineText.includes('MFT');
+    const verifyingStrategy =
+      progress?.stage.kind === 'VerifyingContent' ? progress.stage.data.strategy : null;
 
     return (
       <div
@@ -152,13 +164,13 @@ export const PaneStatusCard: React.FC<PaneStatusCardProps> = ({
             display: 'flex',
             flexDirection: 'column',
             width: '100%',
-            maxWidth: '320px',
+            maxWidth: '340px',
             gap: '14px',
           }}
         >
-          {/* Header with media badge & percentage */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {/* Header with media badge, optional verification badge & percentage */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
               <span
                 style={{
                   fontSize: '11px',
@@ -174,6 +186,7 @@ export const PaneStatusCard: React.FC<PaneStatusCardProps> = ({
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
+                  flexShrink: 0,
                 }}
               >
                 {isMft ? (
@@ -185,8 +198,38 @@ export const PaneStatusCard: React.FC<PaneStatusCardProps> = ({
                 )}
                 {engineText}
               </span>
+
+              {verifyingStrategy && (
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    background: 'var(--status-info-light)',
+                    color: 'var(--status-info)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <Fingerprint size={11} style={{ flexShrink: 0 }} />
+                  {verifyingStrategy}
+                </span>
+              )}
             </div>
-            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-primary)', fontFamily: 'monospace' }}>
+            <span
+              style={{
+                fontSize: '13px',
+                fontWeight: 700,
+                color: 'var(--text-primary)',
+                fontFamily: 'monospace',
+                flexShrink: 0,
+              }}
+            >
               {percent}%
             </span>
           </div>
@@ -218,13 +261,15 @@ export const PaneStatusCard: React.FC<PaneStatusCardProps> = ({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              gap: '8px',
               fontSize: '11px',
               color: 'var(--text-tertiary)',
             }}
           >
             <span
               style={{
-                maxWidth: '180px',
+                minWidth: 0,
+                flex: 1,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -234,7 +279,7 @@ export const PaneStatusCard: React.FC<PaneStatusCardProps> = ({
             >
               {stageDetails.label}
             </span>
-            <span style={{ fontFamily: 'monospace' }}>
+            <span style={{ fontFamily: 'monospace', flexShrink: 0 }}>
               {stageDetails.stats}
             </span>
           </div>
@@ -317,7 +362,7 @@ interface SplitPaneStageProps {
   dirA: string | null;
   dirB: string | null;
   isLoading: boolean;
-  scanProgress: ScanProgressPayload | null;
+  compareProgress: CompareProgressPayload | null;
   onSelectDirA: () => void;
   onSelectDirB: () => void;
 }
@@ -326,7 +371,7 @@ export const SplitPaneStage: React.FC<SplitPaneStageProps> = ({
   dirA,
   dirB,
   isLoading,
-  scanProgress,
+  compareProgress,
   onSelectDirA,
   onSelectDirB,
 }) => {
@@ -353,7 +398,7 @@ export const SplitPaneStage: React.FC<SplitPaneStageProps> = ({
           side="A"
           dirPath={dirA}
           isLoading={isLoading}
-          progress={scanProgress?.side_a ?? null}
+          progress={compareProgress?.side_a ?? null}
           onSelect={onSelectDirA}
         />
       </div>
@@ -364,7 +409,7 @@ export const SplitPaneStage: React.FC<SplitPaneStageProps> = ({
           side="B"
           dirPath={dirB}
           isLoading={isLoading}
-          progress={scanProgress?.side_b ?? null}
+          progress={compareProgress?.side_b ?? null}
           onSelect={onSelectDirB}
         />
       </div>

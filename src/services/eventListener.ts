@@ -1,11 +1,11 @@
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
-import { ScanProgressPayload, SyncProgressPayload } from '../types';
+import { CompareProgressPayload, SyncProgressPayload } from '../types';
 
 export class EventListenerService {
-  static async onScanProgress(
-    callback: (payload: ScanProgressPayload) => void
+  static async onCompareProgress(
+    callback: (payload: CompareProgressPayload) => void
   ): Promise<UnlistenFn> {
-    return listen<ScanProgressPayload>('scan-progress', (event) => {
+    return listen<CompareProgressPayload>('compare-progress', (event) => {
       callback(event.payload);
     });
   }

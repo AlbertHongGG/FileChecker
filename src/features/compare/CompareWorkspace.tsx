@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import { useDirectoryScan } from './hooks/useDirectoryScan';
 import { useSyncPlanner } from './hooks/useSyncPlanner';
 import { useTreeHierarchy } from './hooks/useTreeHierarchy';
@@ -18,6 +19,8 @@ interface CompareWorkspaceProps {
 }
 
 export default function CompareWorkspace({ onBack }: CompareWorkspaceProps) {
+  const [showWarnings, setShowWarnings] = useState(false);
+
   // 1. Directory scan lifecycle
   const {
     dirA,
@@ -25,10 +28,14 @@ export default function CompareWorkspace({ onBack }: CompareWorkspaceProps) {
     selectDirA,
     selectDirB,
     isLoading,
-    scanProgress,
+    compareProgress,
     pruneIgnored,
     setPruneIgnored,
+    compareMode,
+    setCompareMode,
     entries,
+    warnings,
+    verifiedFiles,
     scanVersion,
     applySyncPatch,
     runCompare,
@@ -94,8 +101,20 @@ export default function CompareWorkspace({ onBack }: CompareWorkspaceProps) {
     execute(dirA, dirB, applySyncPatch);
   }, [dirA, dirB, execute, applySyncPatch]);
 
+  const handleToggleCompareMode = useCallback(() => {
+    setCompareMode((prev) =>
+      prev === 'MetadataFast' ? 'ContentStrict' : 'MetadataFast'
+    );
+  }, [setCompareMode]);
+
   const dirNameA = dirA ? dirA.split(/[\\/]/).filter(Boolean).pop() || dirA : '';
   const dirNameB = dirB ? dirB.split(/[\\/]/).filter(Boolean).pop() || dirB : '';
+
+  const isVerifying = Boolean(
+    compareProgress &&
+      (compareProgress.side_a.stage.kind === 'VerifyingContent' ||
+        compareProgress.side_b.stage.kind === 'VerifyingContent')
+  );
 
   // Only expand to 3-column with Action when comparison is ready and tree can be rendered
   const isTreeReady = Boolean(dirA && dirB && !isLoading && entries.length > 0);
@@ -117,11 +136,17 @@ export default function CompareWorkspace({ onBack }: CompareWorkspaceProps) {
         dirA={dirA}
         dirB={dirB}
         isLoading={isLoading}
+        isVerifying={isVerifying}
         isExecuting={isExecuting}
         entriesCount={entries.length}
         stats={stats}
+        verifiedFiles={verifiedFiles}
+        warningsCount={warnings.length}
+        onToggleWarnings={() => setShowWarnings((v) => !v)}
         pruneIgnored={pruneIgnored}
         onTogglePrune={() => setPruneIgnored(!pruneIgnored)}
+        compareMode={compareMode}
+        onToggleCompareMode={handleToggleCompareMode}
         onlyDiffs={onlyDiffs}
         onToggleOnlyDiffs={() => setOnlyDiffs(!onlyDiffs)}
         onApplyPresetNewer={applyPresetNewer}
@@ -151,7 +176,7 @@ export default function CompareWorkspace({ onBack }: CompareWorkspaceProps) {
             dirA={dirA}
             dirB={dirB}
             isLoading={isLoading}
-            scanProgress={scanProgress}
+            compareProgress={compareProgress}
             onSelectDirA={selectDirA}
             onSelectDirB={selectDirB}
           />
@@ -174,6 +199,99 @@ export default function CompareWorkspace({ onBack }: CompareWorkspaceProps) {
             }}
             onOpenDiff={openDiff}
           />
+        )}
+
+        {/* Warnings Inspector Drawer */}
+        {showWarnings && warnings.length > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              width: '420px',
+              maxWidth: '90%',
+              background: 'var(--bg-surface)',
+              borderLeft: '1px solid var(--border-default)',
+              boxShadow: '-4px 0 20px rgba(0, 0, 0, 0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              zIndex: 40,
+            }}
+          >
+            <div
+              style={{
+                padding: '10px 14px',
+                borderBottom: '1px solid var(--border-subtle)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  color: 'var(--status-warning)',
+                }}
+              >
+                <AlertTriangle size={14} />
+                <span>Scan & Verify Warnings ({warnings.length})</span>
+              </div>
+              <button
+                className="icon-btn"
+                onClick={() => setShowWarnings(false)}
+                title="Close warnings"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {warnings.map((w, idx) => (
+                <div
+                  key={`${w.side}-${w.relative_path}-${idx}`}
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '6px',
+                    background: 'var(--bg-base)',
+                    border: '1px solid var(--border-subtle)',
+                    fontSize: '11px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                    <span
+                      style={{
+                        fontWeight: 600,
+                        padding: '1px 5px',
+                        borderRadius: '4px',
+                        background: 'var(--status-warning-light)',
+                        color: 'var(--status-warning)',
+                      }}
+                    >
+                      Side {w.side}
+                    </span>
+                    <span style={{ color: 'var(--text-tertiary)', fontWeight: 500 }}>
+                      {w.kind}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      color: 'var(--text-primary)',
+                      fontFamily: 'monospace',
+                      wordBreak: 'break-all',
+                      marginBottom: '2px',
+                    }}
+                  >
+                    {w.relative_path}
+                  </div>
+                  <div style={{ color: 'var(--text-tertiary)' }}>{w.message}</div>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         {/* Diff Drawer Modal */}

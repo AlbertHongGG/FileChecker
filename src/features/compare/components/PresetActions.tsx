@@ -7,12 +7,17 @@ import {
   ArrowRightToLine,
   ArrowLeftToLine,
   RotateCcw,
+  Zap,
+  Fingerprint,
 } from 'lucide-react';
 import { Tooltip } from '../../../components/common/Tooltip';
+import { CompareMode } from '../../../types';
 
 interface PresetActionsProps {
   pruneIgnored: boolean;
   onTogglePrune: () => void;
+  compareMode: CompareMode;
+  onToggleCompareMode: () => void;
   entriesCount: number;
   onlyDiffs: boolean;
   onToggleOnlyDiffs: () => void;
@@ -28,6 +33,8 @@ interface PresetActionsProps {
 export const PresetActions: React.FC<PresetActionsProps> = ({
   pruneIgnored,
   onTogglePrune,
+  compareMode,
+  onToggleCompareMode,
   entriesCount,
   onlyDiffs,
   onToggleOnlyDiffs,
@@ -39,8 +46,44 @@ export const PresetActions: React.FC<PresetActionsProps> = ({
   isLoading,
   pendingActionsCount,
 }) => {
+  const isStrict = compareMode === 'ContentStrict';
+
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+      {/* Compare Mode Toggle (MetadataFast vs ContentStrict) */}
+      <Tooltip
+        content={
+          isStrict
+            ? 'Mode: Strict Content Verify (Byte / BLAKE3 check on same-size files)'
+            : 'Mode: Fast Metadata (Size + Modified Time)'
+        }
+        position="bottom"
+      >
+        <button
+          onClick={onToggleCompareMode}
+          disabled={isExecuting}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            height: '26px',
+            padding: '0 8px',
+            borderRadius: '6px',
+            border: '1px solid var(--border-subtle)',
+            background: isStrict
+              ? 'var(--status-info-light)'
+              : 'var(--bg-base)',
+            color: isStrict ? 'var(--status-info)' : 'var(--text-secondary)',
+            fontSize: '11px',
+            fontWeight: 600,
+            cursor: isExecuting ? 'not-allowed' : 'pointer',
+          }}
+        >
+          {isStrict ? <Fingerprint size={13} /> : <Zap size={13} />}
+          <span>{isStrict ? 'Strict' : 'Fast'}</span>
+        </button>
+      </Tooltip>
+
       {/* Smart Pruning Toggle */}
       <Tooltip
         content={
@@ -53,6 +96,7 @@ export const PresetActions: React.FC<PresetActionsProps> = ({
         <button
           className="icon-btn"
           onClick={onTogglePrune}
+          disabled={isExecuting}
           style={{ color: pruneIgnored ? 'var(--status-success)' : 'var(--status-warning)' }}
         >
           {pruneIgnored ? <Shield size={14} /> : <ShieldAlert size={14} />}

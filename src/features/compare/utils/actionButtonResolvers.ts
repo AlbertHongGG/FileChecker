@@ -148,8 +148,11 @@ export function resolveFileActionConfigs(
     : 'Delete from Side B';
 
   const isModified = node.diff_kind.type === 'Modified';
+  const isContentMismatch = Boolean(isModified && node.diff_kind.content_mismatch);
   const tooltipDiff = isModified
-    ? 'Inspect File Diff'
+    ? isContentMismatch && node.diff_kind.same_time
+      ? 'Inspect File Diff (Byte content differs despite identical size & timestamp)'
+      : 'Inspect File Diff'
     : node.diff_kind.type === 'OnlyInA'
     ? 'File only exists in Side A (No diff to compare)'
     : node.diff_kind.type === 'OnlyInB'

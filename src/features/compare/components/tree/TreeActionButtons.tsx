@@ -1,6 +1,7 @@
 import React from 'react';
-import { Check } from 'lucide-react';
+import { Check, AlertTriangle } from 'lucide-react';
 import { TreeNode, PlannedAction, DirectoryActionType } from '../../../../types';
+import { Tooltip } from '../../../../components/common/Tooltip';
 import {
   resolveDirectoryActionConfigs,
   resolveFileActionConfigs,
@@ -32,6 +33,35 @@ export const TreeActionButtons: React.FC<TreeActionButtonsProps> = React.memo(({
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%' }}>
         <Check size={12} style={{ color: 'var(--status-success)', opacity: 0.6 }} />
+      </div>
+    );
+  }
+
+  if (node.diff_kind.type === 'TypeConflict') {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%' }}>
+        <Tooltip
+          content="Type Conflict: File vs Directory at the same path (resolve manually)"
+          position="top"
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              fontSize: '10px',
+              fontWeight: 600,
+              padding: '2px 6px',
+              borderRadius: '4px',
+              background: 'var(--status-danger-light)',
+              color: 'var(--status-danger)',
+              cursor: 'default',
+            }}
+          >
+            <AlertTriangle size={11} />
+            Conflict
+          </span>
+        </Tooltip>
       </div>
     );
   }

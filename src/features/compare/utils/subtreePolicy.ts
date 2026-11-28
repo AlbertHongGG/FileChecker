@@ -20,7 +20,7 @@ export function getExpectedEntryAction(
   diffType: UnifiedEntry['diff_kind']['type'],
   dirAction: DirectoryActionType
 ): PlannedAction | null {
-  if (diffType === 'Identical' || dirAction === 'skip') {
+  if (diffType === 'Identical' || diffType === 'TypeConflict' || dirAction === 'skip') {
     return null;
   }
 
@@ -63,7 +63,9 @@ export function isDirectoryActionActive(
     return false;
   }
 
-  const eligible = descendants.filter((d) => d.diffType !== 'Identical');
+  const eligible = descendants.filter(
+    (d) => d.diffType !== 'Identical' && d.diffType !== 'TypeConflict'
+  );
   if (eligible.length === 0) return false;
 
   return eligible.every((item) => {

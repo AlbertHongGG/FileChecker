@@ -2,13 +2,19 @@ pub mod ntfs;
 pub mod win32_engine;
 
 use crate::error::AppResult;
-use crate::models::{FileMetadata, ScanStage, SideScanProgress};
+use crate::models::{FileMetadata, ScanSide, ScanWarning, SideProgress, SideStage};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 pub type ScanSnapshot = FxHashMap<String, FileMetadata>;
+
+#[derive(Debug, Default)]
+pub struct ScanOutput {
+    pub entries: ScanSnapshot,
+    pub warnings: Vec<ScanWarning>,
+}
 
 #[derive(Debug, Clone)]
 pub struct ScanPolicy {
@@ -86,7 +92,7 @@ impl ScanPolicy {
 
 pub struct ScanObserver {
     pub cancel_token: Arc<AtomicBool>,
-    stage: Arc<RwLock<ScanStage>>,
+    stage: Arc<RwLock<SideStage>>,
     engine_label: Arc<RwLock<String>>,
 }
 
@@ -94,7 +100,7 @@ impl ScanObserver {
     pub fn new(cancel_token: Arc<AtomicBool>, initial_engine: &str) -> Self {
         Self {
             cancel_token,
-            stage: Arc::new(RwLock::new(ScanStage::Initializing)),
+            stage: Arc::new(RwLock::new(SideStage::Initializing)),
             engine_label: Arc::new(RwLock::new(initial_engine.to_string())),
         }
     }
@@ -119,7 +125,7 @@ impl ScanObserver {
 
     pub fn set_reading_mft(&self, completed_blocks: usize, total_blocks: usize) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::ReadingMftBlocks {
+            *stage = SideStage::ReadingMftBlocks {
                 completed_blocks,
                 total_blocks,
             };
@@ -128,13 +134,13 @@ impl ScanObserver {
 
     pub fn set_building_index(&self, records_parsed: usize) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::BuildingIndex { records_parsed };
+            *stage = SideStage::BuildingIndex { records_parsed };
         }
     }
 
     pub fn set_extracting_subtree(&self, files_indexed: usize) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::ExtractingSubtree { files_indexed };
+            *stage = SideStage::ExtractingSubtree { files_indexed };
         }
     }
 
@@ -146,7 +152,7 @@ impl ScanObserver {
         current_dir: &str,
     ) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::WalkingDirectories {
+            *stage = SideStage::WalkingDirectories {
                 completed_dirs,
                 total_dirs,
                 files_scanned,
@@ -155,37 +161,58 @@ impl ScanObserver {
         }
     }
 
+    pub fn set_verifying_content(
+        &self,
+        strategy: &str,
+        completed_files: usize,
+        total_files: usize,
+        completed_bytes: u64,
+        total_bytes: u64,
+        current_file: &str,
+    ) {
+        if let Ok(mut stage) = self.stage.write() {
+            *stage = SideStage::VerifyingContent {
+                strategy: strategy.to_string(),
+                completed_files,
+                total_files,
+                completed_bytes,
+                total_bytes,
+                current_file: current_file.to_string(),
+            };
+        }
+    }
+
     pub fn mark_completed(&self, total_files: usize) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::Completed { total_files };
+            *stage = SideStage::Completed { total_files };
         }
     }
 
     pub fn mark_cancelled(&self) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::Cancelled;
+            *stage = SideStage::Cancelled;
         }
     }
 
     pub fn mark_failed(&self, error: &str) {
         if let Ok(mut stage) = self.stage.write() {
-            *stage = ScanStage::Failed {
+            *stage = SideStage::Failed {
                 error: error.to_string(),
             };
         }
     }
 
-    pub fn current_stage(&self) -> ScanStage {
+    pub fn current_stage(&self) -> SideStage {
         self.stage
             .read()
             .map(|s| s.clone())
-            .unwrap_or(ScanStage::Initializing)
+            .unwrap_or(SideStage::Initializing)
     }
 
-    pub fn snapshot(&self, is_hdd: bool) -> SideScanProgress {
+    pub fn snapshot(&self, is_hdd: bool) -> SideProgress {
         let stage = self.current_stage();
         let engine = self.engine_label();
-        SideScanProgress::new(engine, is_hdd, stage)
+        SideProgress::new(engine, is_hdd, stage)
     }
 }
 
@@ -193,7 +220,8 @@ pub trait ScanEngine: Send + Sync {
     fn scan(
         &self,
         root: &Path,
+        side: ScanSide,
         policy: &ScanPolicy,
         observer: &ScanObserver,
-    ) -> AppResult<ScanSnapshot>;
+    ) -> AppResult<ScanOutput>;
 }

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { UnifiedEntry, SyncTask } from '../types';
+import { CompareOptions, CompareResult, SyncTask } from '../types';
 
 export interface FileDiffResult {
   content_a: string;
@@ -14,12 +14,14 @@ export class TauriClient {
   static async compareDirectories(
     dirA: string,
     dirB: string,
-    pruneIgnored: boolean
-  ): Promise<UnifiedEntry[]> {
-    return invoke<UnifiedEntry[]>('compare_directories', {
+    requestId: number,
+    options: CompareOptions
+  ): Promise<CompareResult> {
+    return invoke<CompareResult>('compare_directories', {
       dirA,
       dirB,
-      pruneIgnored,
+      requestId,
+      options,
     });
   }
 

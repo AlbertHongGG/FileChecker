@@ -75,8 +75,8 @@ export const TreeSideNode: React.FC<TreeSideNodeProps> = ({
         <span style={{ width: 14 }} />
       )}
 
-      {/* Node Icon */}
-      {node.is_dir ? (
+      {/* Node Icon (uses per-side meta.is_dir so TypeConflict displays Folder on one side & File on the other) */}
+      {(meta ? meta.is_dir : node.is_dir) ? (
         <Folder
           size={14}
           style={{
@@ -183,8 +183,33 @@ export const TreeSideNode: React.FC<TreeSideNodeProps> = ({
         </span>
       )}
 
+      {/* Content Mismatch Badge (when size & timestamp match but bytes differ) */}
+      {exists &&
+        node.diff_kind.type === 'Modified' &&
+        node.diff_kind.content_mismatch &&
+        node.diff_kind.same_time && (
+          <Tooltip
+            content="Byte content differs despite identical size & timestamp"
+            position="top"
+          >
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 600,
+                padding: '1px 4px',
+                borderRadius: '4px',
+                background: 'var(--status-danger-light)',
+                color: 'var(--status-danger)',
+                flexShrink: 0,
+              }}
+            >
+              Byte Diff
+            </span>
+          </Tooltip>
+        )}
+
       {/* File Size & Timestamp Badge */}
-      {exists && !node.is_dir && (
+      {exists && meta && !meta.is_dir && (
         <Tooltip
           content={`Modified: ${formatTimestamp(meta?.modified_timestamp)}`}
           position="top"
